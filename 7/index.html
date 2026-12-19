@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8">
+  <title>Moja pierwsza dApp</title>
+  <script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
+</head>
+<body>
+  <h1>Moja pierwsza dApp</h1>
+  <p>Najnowszy blok (Sepolia RPC): <span id="block">-</span></p>
+
+  <button id="connect">Połącz z MetaMask</button>
+  <p id="network-warning" style="color: red; font-weight: bold;"></p>
+  <p>Konto: <span id="account">-</span></p>
+  <p>Sieć (chainId): <span id="network">-</span></p>
+  <p>Saldo: <span id="balance">-</span> ETH</p>
+
+  <h2>Podpis wiadomości (EIP-191)</h2>
+  <input id="message" placeholder="Treść wiadomości">
+  <button id="sign">Podpisz</button>
+  <button id="verify-again">Zweryfikuj podpis ponownie</button>
+  <p>Podpis: <code id="signature">-</code></p>
+  <p>Adres odzyskany z podpisu: <span id="recovered">-</span></p>
+
+  <h2>Podpis danych strukturalnych (EIP-712)</h2>
+  <button id="sign712">Podpisz EIP-712</button>
+  <p>Podpis EIP-712: <code id="sig712">-</code></p>
+  <p>Odzyskany adres (poprawny chainId = 11155111): <span id="rec712">-</span></p>
+  <p>Odzyskany adres (inny chainId = 1): <span id="rec712-wrong">-</span></p>
+
+  <h2>Wysłanie transakcji</h2>
+  <input id="to" placeholder="Adres odbiorcy 0x...">
+  <input id="amount" placeholder="Kwota w ETH, np. 0.001">
+  <button id="send">Wyślij</button>
+  <p>Hash transakcji: <span id="txhash">-</span></p>
+
+  <script>
+    let provider, signer;
+    let lastSignature = "";
+    const SEPOLIA_CHAIN_ID = 11155111n;
+    const $ = (id) => document.getElementById(id);
+
+    async function loadLatestBlock() {
+      try {
+        const readOnly = new ethers.JsonRpcProvider("https://ethereum-sepolia-rpc.publicnode.com");
+        const blockNumber = await readOnly.getBlockNumber();
+        $("block").textContent = blockNumber;
+        console.log("Najnowszy blok:", blockNumber);
+      } catch (err) {
+        $("block").textContent = "Błąd odczytu RPC";
+      }
+    }
+    loadLatestBlock();
+
+    async function refreshAccountData() {
+      provider = new ethers.BrowserProvider(window.ethereum);
+      signer = await provider.getSigner();
+
+      const address = await signer.getAddress();
+      const network = await provider.getNetwork();
+      const balance = await provider.getBalance(address);
+
+      $("account").textContent = address;
+      $("network").textContent = network.chainId.toString();
+      $("balance").textContent = ethers.formatEther(balance);
+
+      if (network.chainId !== SEPOLIA_CHAIN_ID) {
+        $("network-warning").textContent = "Uwaga: Zła sieć! Wymagana sieć Sepolia (chainId: 11155111).";
+        try {
+          await window.ethereum.request({
+            method: "wallet_switchEthereumChain",
+            params: [{ chainId: "0xaa36a7" }], // 11155111 w hex
+          });
+        } catch (switchErr) {
+          $("network-warning").textContent += " Nie udało się przełączyć sieci: " + switchErr.message;
+        }
+      } else {
+        $("network-warning").textContent = "";
+      }
+    }
+
+    $("connect").onclick = async () => {
+      if (!window.ethereum) {
+        $("account").textContent = "Brak MetaMask";
+        return;
+      }
+      try {
+        await window.ethereum.request({ method: "eth_requestAccounts" });
+        await refreshAccountData();
+      } catch (err) {
+        if (err.code === 4001 || err.code === "ACTION_REJECTED") {
+          $("account").textContent = "Połączenie odrzucone przez użytkownika";
+        } else {
+          $("account").textContent = "Błąd połączenia: " + (err.shortMessage || err.message);
+        }
+      }
+    };
+
+    if (window.ethereum) {
+      window.ethereum.on("accountsChanged", async (accounts) => {
+        if (accounts.length === 0) {
+          signer = null;
+          $("account").textContent = "Rozłączono";
+          $("balance").textContent = "-";
+          $("network-warning").textContent = "";
+        } else {
+          await refreshAccountData();
+        }
+      });
+
+      window.ethereum.on("chainChanged", () => {
+        location.reload();
+      });
+    }
+
+    $("sign").onclick = async () => {
+      if (!signer) { alert("Najpierw połącz z MetaMask"); return; }
+      try {
+        const msg = $("message").value;
+        lastSignature = await signer.signMessage(msg);
+        $("signature").textContent = lastSignature;
+        $("recovered").textContent = ethers.verifyMessage(msg, lastSignature);
+      } catch (err) {
+        if (err.code === "ACTION_REJECTED") {
+          $("signature").textContent = "Podpis odrzucony przez użytkownika";
+        } else {
+          $("signature").textContent = "Błąd: " + (err.shortMessage || err.message);
+        }
+      }
+    };
+
+    $("verify-again").onclick = () => {
+      if (!lastSignature) { alert("Najpierw podpisz wiadomość"); return; }
+      const msg = $("message").value;
+      $("recovered").textContent = ethers.verifyMessage(msg, lastSignature);
+    };
+
+    $("sign712").onclick = async () => {
+      if (!signer) { alert("Najpierw połącz z MetaMask"); return; }
+      try {
+        const domain = { name: "Lab dApp", version: "1", chainId: 11155111 };
+        const types = {
+          Login: [
+            { name: "user", type: "address" },
+            { name: "nonce", type: "uint256" },
+            { name: "issuedAt", type: "string" },
+          ],
+        };
+        const value = {
+          user: await signer.getAddress(),
+          nonce: 42,
+          issuedAt: new Date().toISOString(),
+        };
+
+        const signature = await signer.signTypedData(domain, types, value);
+        const recovered = ethers.verifyTypedData(domain, types, value, signature);
+
+        const wrongDomain = { ...domain, chainId: 1 };
+        const recoveredWrong = ethers.verifyTypedData(wrongDomain, types, value, signature);
+
+        $("sig712").textContent = signature;
+        $("rec712").textContent = recovered;
+        $("rec712-wrong").textContent = recoveredWrong;
+      } catch (err) {
+        if (err.code === "ACTION_REJECTED") {
+          $("sig712").textContent = "Podpis EIP-712 odrzucony przez użytkownika";
+        } else {
+          $("sig712").textContent = "Błąd: " + (err.shortMessage || err.message);
+        }
+      }
+    };
+
+    $("send").onclick = async () => {
+      if (!signer) {
+        $("txhash").textContent = "Błąd: Najpierw połącz z MetaMask";
+        return;
+      }
+      try {
+        const toAddress = $("to").value.trim();
+        if (!ethers.isAddress(toAddress)) {
+          throw new Error("Niepoprawny adres odbiorcy.");
+        }
+
+        const amountText = $("amount").value.trim();
+        const value = ethers.parseEther(amountText);
+        if (value <= 0n) {
+          throw new Error("Kwota musi być większa od zera.");
+        }
+
+        const tx = await signer.sendTransaction({ to: toAddress, value });
+        $("txhash").textContent = tx.hash + " (oczekiwanie...)";
+        const receipt = await tx.wait();
+        $("txhash").textContent = tx.hash + " (blok " + receipt.blockNumber + ")";
+
+        await refreshAccountData();
+      } catch (err) {
+        if (err.code === "ACTION_REJECTED") {
+          $("txhash").textContent = "Transakcja odrzucona przez użytkownika";
+        } else {
+          $("txhash").textContent = "Błąd: " + (err.shortMessage || err.message);
+        }
+      }
+    };
+  </script>
+</body>
+</html>
